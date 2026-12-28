@@ -17,6 +17,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -452,11 +453,8 @@ def prompt_for(state: dict, target: str, ack_deadline: float) -> str:
 
 def validate_ack(path: Path, expected: dict, started: float, deadline: float) -> bool:
     try:
-        if path.is_symlink() or not path.is_file():
-            if path.exists() or path.is_symlink():
-                raise RelayError("ack_file_invalid_or_stale")
-            return False
-        if path.stat().st_mtime < started - 1:
+        file_status = path.lstat()
+        if not stat.S_ISREG(file_status.st_mode) or file_status.st_mtime < started - 1:
             raise RelayError("ack_file_invalid_or_stale")
         with path.open("rb") as stream:
             encoded = stream.read(MAX_JSON_BYTES + 1)
