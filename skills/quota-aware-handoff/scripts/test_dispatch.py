@@ -180,7 +180,12 @@ class DispatchTests(unittest.TestCase):
             try:
                 self.tmp.cleanup()
                 break
-            except PermissionError:
+            except (PermissionError, NotADirectoryError) as exc:
+                # Python 3.10 may try to descend into a locked Windows log file.
+                if isinstance(exc, NotADirectoryError) and (
+                    getattr(exc, "winerror", None) != 267 or getattr(exc.__context__, "winerror", None) != 32
+                ):
+                    raise
                 if time.monotonic() >= cleanup_deadline:
                     raise
                 time.sleep(0.02)
