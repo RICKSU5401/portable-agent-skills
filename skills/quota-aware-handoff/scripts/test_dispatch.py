@@ -180,7 +180,12 @@ class DispatchTests(unittest.TestCase):
             try:
                 self.tmp.cleanup()
                 break
-            except PermissionError:
+            except (PermissionError, NotADirectoryError) as exc:
+                # Python 3.10 may try to descend into a locked Windows log file.
+                if isinstance(exc, NotADirectoryError) and (
+                    getattr(exc, "winerror", None) != 267 or getattr(exc.__context__, "winerror", None) != 32
+                ):
+                    raise
                 if time.monotonic() >= cleanup_deadline:
                     raise
                 time.sleep(0.02)
@@ -558,6 +563,42 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(report["status"], "WAITING_FOR_ACK")
         self.assertEqual(report["reason"], "ack_timeout")
         self.assertFalse((self.project / ".ai-relay/permits/handoff-1.json").exists())
+
+    def test_ack_published_after_missing_lookup_is_accepted_on_next_poll(self):
+        path = self.base / "ack.json"
+        pending = path.with_suffix(".tmp")
+        expected = {"handoff_id": "handoff-1", "task_id": "task-1", "next_unit_id": "unit-2",
+                    "target": "claude", "manifest_sha256": "a" * 64}
+        started, deadline = time.time() - 1, time.time() + 10
+        valid = {**expected, "status": "verified_ready", "timestamp": self.now(),
+                 "checks": {"artifacts": True, "validation_evidence": True, "authorization_scope": True}}
+        pending.write_text(json.dumps(valid), encoding="utf-8")
+        read_is_file, read_lstat = Path.is_file, Path.lstat
+
+        def is_file_then_publish(candidate):
+            found = read_is_file(candidate)
+            if candidate == path and not found:
+                os.replace(pending, path)
+            return found
+
+        def lstat_then_publish(candidate):
+            try:
+                return read_lstat(candidate)
+            except FileNotFoundError:
+                if candidate == path:
+                    os.replace(pending, path)
+                raise
+
+        # The initial symlink probe is false both before and after publication.
+        with (patch.object(Path, "is_symlink", return_value=False),
+              patch.object(Path, "is_file", is_file_then_publish),
+              patch.object(Path, "lstat", lstat_then_publish)):
+            self.assertFalse(dispatch.validate_ack(path, expected, started, deadline))
+        self.assertTrue(dispatch.validate_ack(path, expected, started, deadline))
+
+    def test_ack_with_invalid_path_stays_pending(self):
+        path = self.base / "invalid\x00ack.json"
+        self.assertFalse(dispatch.validate_ack(path, {}, 0, 1))
 
     def test_ack_read_retry_does_not_tolerate_parseable_invalid_ack(self):
         directory = self.project / ".ai-relay/acks"
