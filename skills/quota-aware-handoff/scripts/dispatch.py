@@ -454,8 +454,11 @@ def prompt_for(state: dict, target: str, ack_deadline: float) -> str:
 def validate_ack(path: Path, expected: dict, started: float, deadline: float) -> bool:
     try:
         file_status = path.lstat()
-        if not stat.S_ISREG(file_status.st_mode) or file_status.st_mtime < started - 1:
-            raise RelayError("ack_file_invalid_or_stale")
+    except (OSError, ValueError):
+        return False  # An unavailable or invalid path cannot yet be acknowledged.
+    if not stat.S_ISREG(file_status.st_mode) or file_status.st_mtime < started - 1:
+        raise RelayError("ack_file_invalid_or_stale")
+    try:
         with path.open("rb") as stream:
             encoded = stream.read(MAX_JSON_BYTES + 1)
     except OSError:

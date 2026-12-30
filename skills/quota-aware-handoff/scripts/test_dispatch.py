@@ -573,20 +573,32 @@ class DispatchTests(unittest.TestCase):
         valid = {**expected, "status": "verified_ready", "timestamp": self.now(),
                  "checks": {"artifacts": True, "validation_evidence": True, "authorization_scope": True}}
         pending.write_text(json.dumps(valid), encoding="utf-8")
-        read_stat = Path.stat
+        read_is_file, read_lstat = Path.is_file, Path.lstat
 
-        def stat_then_publish(candidate, **kwargs):
+        def is_file_then_publish(candidate):
+            found = read_is_file(candidate)
+            if candidate == path and not found:
+                os.replace(pending, path)
+            return found
+
+        def lstat_then_publish(candidate):
             try:
-                return read_stat(candidate, **kwargs)
+                return read_lstat(candidate)
             except FileNotFoundError:
-                os.replace(pending, candidate)
+                if candidate == path:
+                    os.replace(pending, path)
                 raise
 
         # The initial symlink probe is false both before and after publication.
         with (patch.object(Path, "is_symlink", return_value=False),
-              patch.object(Path, "stat", stat_then_publish)):
+              patch.object(Path, "is_file", is_file_then_publish),
+              patch.object(Path, "lstat", lstat_then_publish)):
             self.assertFalse(dispatch.validate_ack(path, expected, started, deadline))
         self.assertTrue(dispatch.validate_ack(path, expected, started, deadline))
+
+    def test_ack_with_invalid_path_stays_pending(self):
+        path = self.base / "invalid\x00ack.json"
+        self.assertFalse(dispatch.validate_ack(path, {}, 0, 1))
 
     def test_ack_read_retry_does_not_tolerate_parseable_invalid_ack(self):
         directory = self.project / ".ai-relay/acks"
